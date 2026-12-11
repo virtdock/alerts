@@ -623,6 +623,9 @@ func (e *Engine) notify(now time.Time, resolved []*Alert) {
 			cmp.Compare(order[a.Status], order[b.Status]),
 			cmp.Compare(b.Severity.Rank(), a.Severity.Rank()),
 			a.Started.Compare(b.Started),
+			// Alerts from one check start together; keep their order
+			// stable instead of following map iteration.
+			cmp.Compare(a.Title, b.Title),
 		)
 	})
 	for _, ch := range e.cfg.Channels {
