@@ -1,0 +1,44 @@
+name: release
+
+# Push a tag like v0.1.0 (matching "version" in plugin.json) to publish a
+# release that virtdock can install and update from.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Check the tag matches plugin.json
+        run: |
+          want="v$(jq -r .version plugin.json)"
+          if [ "$want" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME doesn't match plugin.json version $want" >&2
+            exit 1
+          fi
+      - run: make test
+      - run: make package
+      # Works both for a pushed tag and for a release created in GitHub's UI
+      # (which creates the tag): the packages are attached either way.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz dist/checksums.txt --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/checksums.txt --title "$GITHUB_REF_NAME" --generate-notes
+          fi

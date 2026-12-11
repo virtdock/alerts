@@ -1,0 +1,16 @@
+{
+	"id": "alerts",
+	"name": "Alerts",
+	"version": "0.1.0",
+	"description": "Get told when something goes wrong: nodes down, memory or disks filling up, NAS pools lost, VMs crashed or tasks failed. Sends to ntfy, email, Slack, Discord, Telegram or a webhook.",
+	"homepage": "https://github.com/virtdock/alerts",
+	"minVirtdock": "0.0.11",
+	"backend": { "command": "bin/alerts_{os}_{arch}" },
+	"ui": {
+		"module": "ui/dist/index.js",
+		"nav": [{ "id": "alerts", "label": "Alerts", "path": "alerts", "icon": "alert", "order": 40, "role": "viewer" }],
+		"pages": [{ "path": "alerts", "title": "Alerts", "role": "viewer" }],
+		"nodeTabs": [{ "id": "alerts", "label": "Alerts", "icon": "alert", "order": 50, "role": "viewer" }],
+		"widgets": [{ "id": "alerts", "size": "lg-8", "order": 60, "role": "viewer" }]
+	}
+}

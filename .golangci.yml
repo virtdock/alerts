@@ -1,0 +1,23 @@
+version: "2"
+
+# The standard linters (errcheck, govet, ineffassign, staticcheck, unused)
+# plus a few that catch real bugs: unclosed HTTP bodies, errors compared with
+# == instead of errors.Is, and misspellings in messages users read.
+linters:
+  enable:
+    - bodyclose
+    - errorlint
+    - misspell
+  settings:
+    errcheck:
+      # Closing a connection or reader on the way out (often after another
+      # error) leaves nothing to do with a second error. Closes that commit
+      # data, such as writing a file, are still checked.
+      exclude-functions:
+        - (io.Closer).Close
+        - (net.Conn).Close
+
+# Formatting is part of `make lint` too, so an unformatted file fails locally.
+formatters:
+  enable:
+    - gofmt
