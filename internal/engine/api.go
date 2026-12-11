@@ -371,13 +371,32 @@ func (e *Engine) Settings() Settings {
 	return e.cfg.Settings
 }
 
+// checkBaseURL says what is wrong with an address for virtdock, as
+// precisely as it can: a missing slash is easy to miss in a short field.
+func checkBaseURL(raw string) error {
+	u, err := url.Parse(raw)
+	switch {
+	case err != nil:
+		return fmt.Errorf("%q is not a valid address: %w", raw, err)
+	case u.Scheme == "":
+		return fmt.Errorf("%q has no http:// or https:// in front, e.g. https://%s", raw, strings.TrimLeft(raw, "/"))
+	case u.Scheme != "http" && u.Scheme != "https":
+		return fmt.Errorf("%q must start with http:// or https://, not %s://", raw, u.Scheme)
+	case u.Host == "" && u.Opaque == "" && strings.HasPrefix(u.Path, "/"):
+		// "https:/virtdock.example.com": one slash short.
+		return fmt.Errorf("%q is missing a slash: it should start with %s://, e.g. %s://%s", raw, u.Scheme, u.Scheme, strings.TrimLeft(u.Path, "/"))
+	case u.Host == "":
+		return fmt.Errorf("%q has no host name after %s://", raw, u.Scheme)
+	}
+	return nil
+}
+
 // SetSettings saves the general settings.
 func (e *Engine) SetSettings(s Settings) (Settings, error) {
 	s.BaseURL = strings.TrimRight(strings.TrimSpace(s.BaseURL), "/")
 	if s.BaseURL != "" {
-		u, err := url.Parse(s.BaseURL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return s, errors.New("virtdock's address must start with http:// or https://")
+		if err := checkBaseURL(s.BaseURL); err != nil {
+			return s, err
 		}
 	}
 	if s.RemindMinutes < 0 || s.RemindMinutes > 7*24*60 {
