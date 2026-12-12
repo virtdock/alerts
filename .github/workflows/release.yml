@@ -1,10 +1,20 @@
 name: release
 
-# Push a tag like v0.1.0 (matching "version" in plugin.json) to publish a
-# release that virtdock can install and update from.
+# Push a tag like v0.1.0, or create a release in GitHub's UI (which creates
+# the tag), to publish a release that virtdock can install and update from.
+# The tag is the version: it is written into plugin.json before packaging, and
+# main's plugin.json is bumped to match afterwards, so there's no need to edit
+# plugin.json by hand first. To rebuild a release whose run failed, start this
+# workflow by hand with the tag: a re-run would use the workflow as it was at
+# that tag.
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build and publish, e.g. v0.1.3
+        required: true
 
 permissions:
   contents: write
@@ -12,8 +22,12 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -22,23 +36,46 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: ui/package-lock.json
-      - name: Check the tag matches plugin.json
+      - name: Write the tag's version into plugin.json
         run: |
-          want="v$(jq -r .version plugin.json)"
-          if [ "$want" != "$GITHUB_REF_NAME" ]; then
-            echo "tag $GITHUB_REF_NAME doesn't match plugin.json version $want" >&2
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "tag $TAG isn't a version like v1.2.3" >&2
+            exit 1
+          fi
+          v="${TAG#v}"
+          sed -i -E '0,/"version": *"[^"]*"/s//"version": "'"$v"'"/' plugin.json
+          if [ "$(jq -r .version plugin.json)" != "$v" ]; then
+            echo "couldn't set the version in plugin.json" >&2
             exit 1
           fi
       - run: make test
       - run: make package
-      # Works both for a pushed tag and for a release created in GitHub's UI
-      # (which creates the tag): the packages are attached either way.
+      # Works both for a pushed tag and for a release created in GitHub's UI:
+      # the packages are attached either way.
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz dist/checksums.txt --clobber
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.tar.gz dist/checksums.txt --clobber
           else
-            gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/checksums.txt --title "$GITHUB_REF_NAME" --generate-notes
+            gh release create "$TAG" dist/*.tar.gz dist/checksums.txt --title "$TAG" --generate-notes
           fi
+      # Only moves main forward: rebuilding an older tag leaves it alone. A
+      # failure here doesn't undo the release, so it only warns.
+      - name: Bump plugin.json on main
+        continue-on-error: true
+        run: |
+          v="${TAG#v}"
+          git checkout -- plugin.json
+          git fetch --depth=1 origin main
+          git checkout -B main FETCH_HEAD
+          cur="$(jq -r .version plugin.json)"
+          if [ "$cur" = "$v" ] || [ "$(printf '%s\n%s\n' "$cur" "$v" | sort -V | tail -1)" != "$v" ]; then
+            echo "main is already at $cur"
+            exit 0
+          fi
+          sed -i -E '0,/"version": *"[^"]*"/s//"version": "'"$v"'"/' plugin.json
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -qm "chore: version $v" plugin.json
+          git push origin main

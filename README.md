@@ -144,11 +144,12 @@ Layout:
 
 ## Release
 
-Bump `version` in `plugin.json`, commit, and push a matching tag
-(`v0.2.0`), or create a release with that tag in GitHub's UI. The release
-workflow builds the packages and attaches them to the release. virtdock
-then offers the update on its plugin page. A tag that doesn't match
-`plugin.json` fails the workflow.
+Push a tag (`v0.2.0`) or create a release with that tag in GitHub's UI. The
+tag is the version: the release workflow writes it into `plugin.json`, builds
+the packages, attaches them to the release and then bumps `plugin.json` on
+`main` to match, so there's no need to edit it by hand first. virtdock offers
+the update on its plugin page. If a run fails, fix the cause and start the
+release workflow by hand (Actions → release → Run workflow) with the tag.
 
 ## License
 
