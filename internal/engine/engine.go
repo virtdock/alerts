@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,6 +31,8 @@ type Source interface {
 	Jobs(ctx context.Context) ([]vd.Job, error)
 	Exec(ctx context.Context, node, cmd string, timeout time.Duration) (string, error)
 	MaintenanceNodes(ctx context.Context) (map[string]bool, error)
+	Notifications(ctx context.Context) ([]vd.Notification, bool, error)
+	DismissNotification(ctx context.Context, id, by string) error
 }
 
 // Settings are the plugin's general settings.
@@ -152,6 +155,8 @@ type Engine struct {
 	fs         map[string]cached[[]FS]
 	seenJobs   map[string]bool
 	jobsPrimed bool
+	oldNotes   map[string]bool
+	notesReady bool
 	maintAt    time.Time
 }
 
@@ -189,7 +194,13 @@ func New(src Source, dir string) (*Engine, error) {
 		}
 		e.history = st.History
 	}
-	e.cfg.Rules = rules.Complete(e.cfg.Rules)
+	var changed bool
+	e.cfg.Rules, changed = rules.Complete(e.cfg.Rules)
+	if changed {
+		if err := e.saveConfig(); err != nil {
+			return nil, err
+		}
+	}
 	return e, nil
 }
 
@@ -318,7 +329,7 @@ func (e *Engine) collect(ctx context.Context) (Snapshot, error) {
 	on := e.enabled()
 	now := e.now()
 	s := Snapshot{Now: now, Nodes: nodes, Domains: map[string][]vd.Domain{}, Pools: map[string][]vd.Pool{}, FS: map[string][]FS{}}
-	needDomains := on[rules.VMCrashed] || on[rules.VMPaused] || on[rules.VMAutostart]
+	needDomains := on[rules.VMPaused] || on[rules.VMAutostart]
 	needPools := on[rules.PoolSpace] || on[rules.PoolInactive]
 
 	var mu sync.Mutex
@@ -419,6 +430,10 @@ func (e *Engine) collect(ctx context.Context) (Snapshot, error) {
 		e.seenJobs, e.jobsPrimed = seen, true
 	}
 
+	if on[rules.VirtdockNotifications] {
+		e.collectNotifications(ctx, &s)
+	}
+
 	if m, err := e.src.MaintenanceNodes(ctx); err == nil {
 		e.mu.Lock()
 		e.maint = m
@@ -430,6 +445,38 @@ func (e *Engine) collect(ctx context.Context) (Snapshot, error) {
 		e.mu.Unlock()
 	}
 	return s, nil
+}
+
+// collectNotifications reads virtdock's bell. Only the checking goroutine
+// calls it.
+func (e *Engine) collectNotifications(ctx context.Context, s *Snapshot) {
+	list, ok, err := e.src.Notifications(ctx)
+	if err != nil {
+		slog.Debug("notifications", "err", err)
+		return
+	}
+	if !ok {
+		return // a virtdock without notifications: nothing to forward or close
+	}
+	s.NotificationsOK = true
+	s.OpenNotifications = map[string]bool{}
+	s.DismissedBy = map[string]string{}
+	old := map[string]bool{}
+	for _, n := range list {
+		k := noteKey(n)
+		if !n.Open() {
+			s.DismissedBy[k] = n.DismissedBy
+			continue
+		}
+		s.OpenNotifications[k] = true
+		// Problems already open when the plugin started aren't news.
+		if !e.notesReady || e.oldNotes[k] {
+			old[k] = true
+			continue
+		}
+		s.Notifications = append(s.Notifications, n)
+	}
+	e.oldNotes, e.notesReady = old, true
 }
 
 func (e *Engine) rule(id string) (rules.Rule, bool) {
@@ -501,6 +548,19 @@ func (e *Engine) apply(s Snapshot, obs []Obs, checked map[string]bool) {
 		}
 		r, ok := e.rule(a.Rule)
 		switch {
+		case a.Rule == rules.VirtdockNotifications:
+			// Open as long as virtdock shows it, not for a day.
+			k := strings.TrimPrefix(key, noteAlertPrefix)
+			switch {
+			case !ok || !r.Enabled:
+				resolve(a, "Rule turned off", false)
+			case !s.NotificationsOK || s.OpenNotifications[k]:
+				// No current data, or still open.
+			case s.DismissedBy[k] != "":
+				resolve(a, "Dismissed in virtdock by "+s.DismissedBy[k], false)
+			default:
+				resolve(a, "Dismissed in virtdock", false)
+			}
 		case a.Event:
 			if now.Sub(a.Fired) > eventTTL {
 				resolve(a, "Cleared after a day", false)

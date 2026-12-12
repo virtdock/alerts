@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +23,40 @@ type fake struct {
 	jobs   []vd.Job
 	maint  map[string]bool
 	df     map[string]string
+	// notes is virtdock's bell; notesErr makes reading it fail, oldVD
+	// answers like a virtdock without notifications.
+	notes      []vd.Notification
+	notesErr   bool
+	oldVD      bool
+	dismissErr error
+	dismissed  []string
+}
+
+func (f *fake) Notifications(context.Context) ([]vd.Notification, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.notesErr {
+		return nil, false, errors.New("connection refused")
+	}
+	if f.oldVD {
+		return nil, false, nil
+	}
+	return append([]vd.Notification(nil), f.notes...), true, nil
+}
+
+func (f *fake) DismissNotification(_ context.Context, id, by string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.dismissErr != nil {
+		return f.dismissErr
+	}
+	f.dismissed = append(f.dismissed, id+" by "+by)
+	for i := range f.notes {
+		if f.notes[i].ID == id {
+			f.notes[i].State, f.notes[i].DismissedBy = "dismissed", by
+		}
+	}
+	return nil
 }
 
 func (f *fake) Nodes(context.Context) ([]vd.Node, error) {
@@ -106,6 +141,16 @@ func (h *harness) engine(dir string) *Engine {
 		return nil
 	}
 	return e
+}
+
+// pausedVM puts a VM "web" on node a in a state that alerts at once.
+func (h *harness) pausedVM() {
+	h.f.doms["a"] = []vd.Domain{{Name: "web", UUID: "u1", State: "paused"}}
+	r := rules.Default(rules.VMPaused)
+	r.For = 0
+	h.e.mu.Lock()
+	h.e.cfg.Rules[slices.IndexFunc(h.e.cfg.Rules, func(x rules.Rule) bool { return x.ID == r.ID })] = r
+	h.e.mu.Unlock()
 }
 
 func (h *harness) addChannel(min rules.Severity, resolved bool) {
@@ -250,7 +295,7 @@ func TestChannelFilters(t *testing.T) {
 func TestMissingDataKeepsAlerts(t *testing.T) {
 	h := newHarness(t, "")
 	h.f.nodes = []vd.Node{node("a", 5, 20)}
-	h.f.doms["a"] = []vd.Domain{{Name: "web", UUID: "u1", State: "crashed"}}
+	h.pausedVM()
 	h.tick(0)
 	if len(h.open()) != 1 {
 		t.Fatalf("crashed VM: %+v", h.open())
@@ -367,7 +412,7 @@ func TestTaskFailedAndDismiss(t *testing.T) {
 		t.Fatal("a failed task should alert once and stay open")
 	}
 	id := h.open()[0].ID
-	if err := h.e.Dismiss(id, "Roger"); err != nil {
+	if err := h.e.Dismiss(context.Background(), id, "Roger"); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.open()) != 0 || h.e.History("", 0)[0].ResolvedNote != "Dismissed by Roger" {
@@ -385,9 +430,9 @@ func TestRemindersAndAck(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.f.nodes = []vd.Node{node("a", 5, 20)}
-	h.f.doms["a"] = []vd.Domain{{Name: "web", UUID: "u1", State: "crashed"}}
+	h.pausedVM()
 	h.tick(0)
-	if got := h.tick(61 * time.Minute); titles(got) != "reminder:VM web crashed on a" {
+	if got := h.tick(61 * time.Minute); titles(got) != "reminder:VM web is paused on a" {
 		t.Fatalf("reminder: %q", titles(got))
 	}
 	if _, err := h.e.Ack(h.open()[0].ID, "Roger", true); err != nil {
@@ -403,7 +448,7 @@ func TestPersistence(t *testing.T) {
 	h := newHarness(t, dir)
 	h.addChannel(rules.Warning, true)
 	h.f.nodes = []vd.Node{node("a", 5, 20)}
-	h.f.doms["a"] = []vd.Domain{{Name: "web", UUID: "u1", State: "crashed"}}
+	h.pausedVM()
 	if got := h.tick(0); len(got) != 1 {
 		t.Fatal("not sent")
 	}
@@ -425,9 +470,9 @@ func TestRuleOffResolvesQuietly(t *testing.T) {
 	h := newHarness(t, "")
 	h.addChannel(rules.Warning, true)
 	h.f.nodes = []vd.Node{node("a", 5, 20)}
-	h.f.doms["a"] = []vd.Domain{{Name: "web", UUID: "u1", State: "crashed"}}
+	h.pausedVM()
 	h.tick(0)
-	r := rules.Default(rules.VMCrashed)
+	r := rules.Default(rules.VMPaused)
 	r.Enabled = false
 	_, _ = h.e.SetRule(r)
 	if got := h.tick(30 * time.Second); len(got) != 0 || len(h.open()) != 0 {
@@ -448,5 +493,139 @@ func TestParseDF(t *testing.T) {
 	}
 	if p := got[0].UsedPct(); p < 90 || p > 91 {
 		t.Errorf("used %.1f%%", p)
+	}
+}
+
+func note(id, kind, sev, vm string, first time.Time) vd.Notification {
+	n := vd.Notification{ID: id, Kind: kind, Severity: sev, Node: "a", Title: "VM " + vm + " didn't start at boot",
+		Message: "Cannot access storage file", FirstSeen: first, LastSeen: first, Count: 1, State: "open"}
+	n.Subject.Type, n.Subject.Name = "vm", vm
+	return n
+}
+
+func TestVirtdockNotifications(t *testing.T) {
+	h := newHarness(t, "")
+	h.addChannel(rules.Warning, true)
+	h.f.nodes = []vd.Node{node("a", 5, 20)}
+	h.f.nodes[0].Name = "virt2"
+	h.f.notes = []vd.Notification{note("old", "vm-autostart", "error", "before", h.now.Add(-time.Hour))}
+	if got := h.tick(0); len(got) != 0 {
+		t.Fatalf("a notification open before the plugin started was sent: %s", titles(got))
+	}
+	h.f.notes = append(h.f.notes,
+		note("n1", "vm-autostart", "error", "alpine", h.now.Add(10*time.Second)),
+		note("t1", "task-failed", "warning", "x", h.now.Add(10*time.Second)),
+		note("u1", "node-unreachable", "error", "x", h.now.Add(10*time.Second)),
+		note("ign", "vm-crashed", "error", "test-1", h.now.Add(10*time.Second)))
+	r := rules.Default(rules.VirtdockNotifications)
+	r.Ignore = []string{"test-*"}
+	if _, err := h.e.SetRule(r); err != nil {
+		t.Fatal(err)
+	}
+	got := h.tick(30 * time.Second)
+	if titles(got) != "firing:VM alpine didn't start at boot on virt2" {
+		t.Fatalf("sent %q", titles(got))
+	}
+	a := h.open()[0]
+	if a.Severity != rules.Critical || a.Subject != "alpine" || a.Detail != "Cannot access storage file" || !a.Event {
+		t.Fatalf("alert %+v", a)
+	}
+
+	// It doesn't expire after a day while virtdock still shows it, and
+	// a failed read of the list doesn't close it.
+	h.tick(25 * time.Hour)
+	h.f.notesErr = true
+	h.tick(30 * time.Second)
+	h.f.notesErr = false
+	if len(h.open()) != 1 {
+		t.Fatalf("alert closed while still open in virtdock: %+v", h.open())
+	}
+
+	// Dismissed in virtdock's bell: the alert closes, quietly.
+	h.f.mu.Lock()
+	h.f.notes[1].State, h.f.notes[1].DismissedBy = "dismissed", "Roger"
+	h.f.mu.Unlock()
+	if got := h.tick(30 * time.Second); len(got) != 0 || len(h.open()) != 0 {
+		t.Fatalf("sent %s, open %+v", titles(got), h.open())
+	}
+	if n := h.e.History("", 0)[0].ResolvedNote; n != "Dismissed in virtdock by Roger" {
+		t.Fatalf("note %q", n)
+	}
+
+	// It happens again: virtdock reopens it with a new first-seen time.
+	h.f.mu.Lock()
+	h.f.notes[1] = note("n1", "vm-autostart", "error", "alpine", h.now.Add(10*time.Second))
+	h.f.mu.Unlock()
+	if got := h.tick(30 * time.Second); titles(got) != "firing:VM alpine didn't start at boot on virt2" {
+		t.Fatalf("reopened: %q", titles(got))
+	}
+}
+
+func TestDismissForwardedAlert(t *testing.T) {
+	h := newHarness(t, "")
+	h.f.nodes = []vd.Node{node("a", 5, 20)}
+	h.tick(0)
+	h.f.notes = []vd.Notification{note("n1", "vm-crashed", "warning", "web", h.now.Add(time.Second))}
+	h.tick(30 * time.Second)
+	if a := h.open(); len(a) != 1 || a[0].Severity != rules.Warning {
+		t.Fatalf("%+v", a)
+	}
+	id := h.open()[0].ID
+
+	h.f.dismissErr = errors.New("connection refused")
+	if err := h.e.Dismiss(context.Background(), id, "Roger"); err == nil || len(h.open()) != 1 {
+		t.Fatal("a dismissal virtdock didn't take must leave the alert open")
+	}
+	h.f.dismissErr = nil
+	if err := h.e.Dismiss(context.Background(), id, "Roger"); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.open()) != 0 || strings.Join(h.f.dismissed, ",") != "n1 by Roger" {
+		t.Fatalf("open %+v, dismissed in virtdock %v", h.open(), h.f.dismissed)
+	}
+	if got := h.tick(30 * time.Second); len(got) != 0 || len(h.open()) != 0 {
+		t.Fatal("came back after dismissal")
+	}
+}
+
+func TestOldVirtdockWithoutNotifications(t *testing.T) {
+	h := newHarness(t, "")
+	h.f.nodes = []vd.Node{node("a", 5, 20)}
+	h.tick(0)
+	h.f.notes = []vd.Notification{note("n1", "vm-crashed", "error", "web", h.now.Add(time.Second))}
+	h.tick(30 * time.Second)
+	h.f.oldVD = true // e.g. virtdock downgraded
+	h.tick(30 * time.Second)
+	if len(h.open()) != 1 {
+		t.Fatal("no data from virtdock must not close the alert")
+	}
+}
+
+func TestSavedRulesMigrated(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeJSON(dir+"/config.json", config{Rules: []rules.Rule{
+		{ID: rules.VMCrashed, Enabled: false, Severity: rules.Critical},
+		{ID: rules.VMAutostart, Enabled: true, Severity: rules.Warning, For: 10},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	newHarness(t, dir)
+	var saved config
+	if err := readJSON(dir+"/config.json", &saved); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range saved.Rules {
+		switch r.ID {
+		case rules.VMCrashed:
+			t.Fatal("vm-crashed still saved")
+		case rules.VMAutostart:
+			if r.For != 3 {
+				t.Fatalf("autostart delay %d", r.For)
+			}
+		case rules.VirtdockNotifications:
+			if r.Enabled {
+				t.Fatal("turned-off crash alerts should stay off")
+			}
+		}
 	}
 }

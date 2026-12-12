@@ -219,3 +219,44 @@ func (c *Client) MaintenanceNodes(ctx context.Context) (map[string]bool, error) 
 	}
 	return busy, nil
 }
+
+// Notification is a problem virtdock shows in its bell.
+type Notification struct {
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`     // vm-autostart, pool-autostart, vm-crashed, task-failed…
+	Severity string `json:"severity"` // error, warning
+	Node     string `json:"node,omitempty"`
+	Subject  struct {
+		Type string `json:"type"` // vm, pool, network, task, node
+		Name string `json:"name"`
+	} `json:"subject"`
+	Title       string    `json:"title"`
+	Message     string    `json:"message,omitempty"`
+	FirstSeen   time.Time `json:"firstSeen"`
+	LastSeen    time.Time `json:"lastSeen"`
+	Count       int       `json:"count"`
+	State       string    `json:"state"` // open, dismissed
+	DismissedBy string    `json:"dismissedBy,omitempty"`
+}
+
+// Open reports whether the notification still needs someone to act.
+func (n Notification) Open() bool { return n.State == "open" }
+
+// Notifications returns virtdock's notifications. ok is false when this
+// virtdock is too old to have them (404).
+func (c *Client) Notifications(ctx context.Context) (list []Notification, ok bool, err error) {
+	err = c.do(ctx, http.MethodGet, "/api/notifications", nil, &list)
+	if IsNotFound(err) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return list, true, nil
+}
+
+// DismissNotification dismisses a notification in virtdock, for everyone,
+// on behalf of the named user.
+func (c *Client) DismissNotification(ctx context.Context, id, by string) error {
+	return c.do(ctx, http.MethodPost, "/api/notifications/"+esc(id)+"/dismiss", map[string]string{"by": by}, nil)
+}

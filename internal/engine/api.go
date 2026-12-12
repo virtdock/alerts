@@ -134,16 +134,35 @@ func (e *Engine) Ack(id, by string, on bool) (Alert, error) {
 	return *a, nil
 }
 
-// Dismiss closes a one-off alert (a failed task).
-func (e *Engine) Dismiss(id, by string) error {
+// Dismiss closes a one-off alert (a failed task, a notification from
+// virtdock). One from virtdock's bell is dismissed there first, for
+// everyone; if virtdock can't be told, the alert stays open.
+func (e *Engine) Dismiss(ctx context.Context, id, by string) error {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	a := e.byID(id)
 	if a == nil {
+		e.mu.Unlock()
 		return ErrNotFound
 	}
 	if !a.Event {
+		e.mu.Unlock()
 		return errors.New("this alert closes by itself once the problem is gone; snooze it to stop hearing about it")
+	}
+	key := a.Key
+	e.mu.Unlock()
+
+	if note, ok := strings.CutPrefix(key, noteAlertPrefix); ok {
+		noteID, _, _ := strings.Cut(note, "|")
+		if err := e.src.DismissNotification(ctx, noteID, by); err != nil && !vd.IsNotFound(err) {
+			return fmt.Errorf("virtdock didn't take the dismissal: %w", err)
+		}
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	a = e.active[key]
+	if a == nil || a.ID != id {
+		return nil // closed meanwhile
 	}
 	a.Resolved, a.ResolvedNote, a.Muted = e.now(), "Dismissed by "+by, nil
 	delete(e.active, a.Key)

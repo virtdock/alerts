@@ -3,6 +3,7 @@ package engine
 import (
 	"bufio"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,6 +26,14 @@ type Snapshot struct {
 	// since the last look.
 	Running []vd.Job
 	Failed  []vd.Job
+	// Notifications are virtdock's open notifications that are news (not
+	// open already when the plugin started). NotificationsOK says the list
+	// was read; then OpenNotifications holds the noteKey of every open one,
+	// and DismissedBy who dismissed the ones that aren't.
+	Notifications     []vd.Notification
+	NotificationsOK   bool
+	OpenNotifications map[string]bool
+	DismissedBy       map[string]string
 }
 
 // FS is a filesystem of a node, from df.
@@ -206,7 +215,7 @@ func Evaluate(s Snapshot, rs []rules.Rule) (obs []Obs, checked map[string]bool) 
 					})
 				}
 			}
-		case rules.VMCrashed, rules.VMPaused, rules.VMAutostart:
+		case rules.VMPaused, rules.VMAutostart:
 			for _, n := range s.Nodes {
 				doms, ok := s.Domains[n.ID]
 				if !r.AppliesTo(n.ID) || !ok {
@@ -220,6 +229,12 @@ func Evaluate(s Snapshot, rs []rules.Rule) (obs []Obs, checked map[string]bool) 
 					if o, ok := vmRule(r, n, d, s.Running, runningVM); ok {
 						obs = append(obs, o)
 					}
+				}
+			}
+		case rules.VirtdockNotifications:
+			for _, n := range s.Notifications {
+				if o, ok := notificationObs(r, n, byID); ok {
+					obs = append(obs, o)
 				}
 			}
 		case rules.TaskFailed:
@@ -243,6 +258,53 @@ func Evaluate(s Snapshot, rs []rules.Rule) (obs []Obs, checked map[string]bool) 
 		}
 	}
 	return obs, checked
+}
+
+// noteKey names one occurrence of a notification: one that's dismissed and
+// happens again gets a new first-seen time, so a new alert.
+func noteKey(n vd.Notification) string {
+	return n.ID + "|" + strconv.FormatInt(n.FirstSeen.Unix(), 10)
+}
+
+// noteAlertPrefix starts the keys of alerts forwarded from virtdock's bell.
+const noteAlertPrefix = rules.VirtdockNotifications + "|"
+
+// notForwarded are the kinds other rules already cover.
+var notForwarded = map[string]string{
+	"task-failed":      rules.TaskFailed,
+	"node-unreachable": rules.NodeOffline,
+}
+
+func notificationObs(r rules.Rule, n vd.Notification, byID map[string]vd.Node) (Obs, bool) {
+	if _, covered := notForwarded[n.Kind]; covered {
+		return Obs{}, false
+	}
+	if n.Node != "" && !r.AppliesTo(n.Node) || r.Ignores(n.Subject.Name) {
+		return Obs{}, false
+	}
+	o := Obs{
+		Key: noteAlertPrefix + noteKey(n), Rule: r.ID, Scope: n.Node, Severity: rules.Warning,
+		Node: n.Node, Subject: n.Subject.Name, Title: n.Title, Detail: n.Message, Event: true, Since: n.FirstSeen,
+	}
+	if n.Severity == "error" {
+		o.Severity = r.Severity
+	}
+	if nd, ok := byID[n.Node]; ok {
+		o.NodeName = nd.Name
+		// Say where, like the other alerts do.
+		if !hasWord(o.Title, nd.Name) && !hasWord(o.Title, n.Node) {
+			o.Title += " on " + nd.Name
+		}
+	}
+	if n.Count > 1 {
+		o.Detail = strings.TrimSpace(fmt.Sprintf("%s (%d times)", o.Detail, n.Count))
+	}
+	return o, true
+}
+
+// hasWord reports whether s contains w as a whole word.
+func hasWord(s, w string) bool {
+	return w != "" && regexp.MustCompile(`(^|\W)`+regexp.QuoteMeta(w)+`($|\W)`).MatchString(s)
 }
 
 func nodeRule(r rules.Rule, n vd.Node) (Obs, bool) {
@@ -297,12 +359,6 @@ func vmRule(r rules.Rule, n vd.Node, d vd.Domain, jobs []vd.Job, runningVM map[s
 	o := Obs{Key: scopeKey(r.ID, n.ID) + "|" + d.Name, Rule: r.ID, Scope: n.ID, Severity: r.Severity,
 		Node: n.ID, NodeName: n.Name, Subject: d.Name}
 	switch r.ID {
-	case rules.VMCrashed:
-		if d.State != "crashed" {
-			return o, false
-		}
-		o.Title = fmt.Sprintf("VM %s crashed on %s", d.Name, n.Name)
-		o.Detail = "Its QEMU process ended unexpectedly. The host's journal (libvirt, qemu) says why."
 	case rules.VMPaused:
 		if d.State != "paused" || migrating(jobs, n.ID, d.Name) {
 			return o, false

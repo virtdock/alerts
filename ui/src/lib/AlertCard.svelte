@@ -20,10 +20,10 @@
 		'host-disk': 'disk',
 		'pool-space': 'disk',
 		'pool-inactive': 'disk',
-		'vm-crashed': 'vm',
 		'vm-paused': 'vm',
 		'vm-autostart': 'vm',
-		'task-failed': 'task'
+		'task-failed': 'task',
+		'virtdock-notifications': 'alert'
 	};
 	let busy = $state(false);
 

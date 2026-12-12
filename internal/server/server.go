@@ -158,7 +158,7 @@ func (s *Server) alertAction(w http.ResponseWriter, r *http.Request, u User) {
 	case "unack":
 		_, err = s.e.Ack(id, u.display(), false)
 	case "dismiss":
-		err = s.e.Dismiss(id, u.display())
+		err = s.e.Dismiss(r.Context(), id, u.display())
 	default:
 		writeError(w, http.StatusNotFound, errors.New("unknown action"))
 		return

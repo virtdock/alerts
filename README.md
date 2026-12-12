@@ -35,14 +35,23 @@ an **Alerts** tab on each node and an **Alerts** widget on the dashboard.
 | Host disk filling up | a local filesystem of a node (`/`, `/var`, …) | warning at 85 %, critical at 95 % |
 | Storage pool filling up | a libvirt pool; full pools pause VMs | warning at 85 %, critical at 95 % |
 | Storage pool inactive | a pool set to autostart isn't active (NAS not mounted) | critical after 2 min |
-| VM crashed | a VM's QEMU process crashed | critical |
 | VM stuck paused | a VM is paused (not by a migration), e.g. its disk is full | warning after 10 min |
-| Autostart VM not running | a VM set to autostart is shut off and not running on another node | warning after 10 min |
+| Autostart VM not running | a VM set to autostart is shut off and not running on another node | warning after 3 min |
 | Task failed | a migration, download or other virtdock task failed | warning, until dismissed |
+| virtdock notifications | virtdock's bell shows a problem: a VM or pool that didn't start at boot, a crashed VM, … | errors critical, warnings warning; until dismissed |
 
 The cluster is checked every 30 seconds; pools every 2 minutes and host
 disks every 5. An alert is resolved once its problem has been gone for a
-minute. Host disks are checked with `df` over virtdock's SSH connection
+minute.
+
+**virtdock notifications** are the problems virtdock itself shows in its
+bell (needs virtdock 0.0.17 or later). Failed tasks and unreachable nodes
+are left to their own rules, so they aren't sent twice. Dismissing such an
+alert here dismisses it in virtdock's bell too, for everyone, and
+dismissing it in the bell closes the alert. If the problem happens again,
+it alerts again. Only problems that appear after the plugin started are
+sent. This rule replaces the old "VM crashed" rule, which missed crashes
+that left the VM shut off; its settings carry over. Host disks are checked with `df` over virtdock's SSH connection
 (no sudo needed), so demo nodes are skipped.
 
 ## Install

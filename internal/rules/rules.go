@@ -43,10 +43,14 @@ const (
 	HostDisk       = "host-disk"
 	PoolSpace      = "pool-space"
 	PoolInactive   = "pool-inactive"
-	VMCrashed      = "vm-crashed"
-	VMPaused       = "vm-paused"
-	VMAutostart    = "vm-autostart"
-	TaskFailed     = "task-failed"
+	// VMCrashed was a rule of its own; crashes now come through
+	// VirtdockNotifications. Kept to carry saved settings over.
+	VMCrashed   = "vm-crashed"
+	VMPaused    = "vm-paused"
+	VMAutostart = "vm-autostart"
+	TaskFailed  = "task-failed"
+	// VirtdockNotifications forwards the problems virtdock shows in its bell.
+	VirtdockNotifications = "virtdock-notifications"
 )
 
 // Def is a built-in rule type, as the UI shows it.
@@ -129,12 +133,6 @@ var Defs = []Def{
 		Defaults:    Rule{Enabled: true, Severity: Critical, For: 2},
 	},
 	{
-		ID: VMCrashed, Name: "VM crashed", Category: "VMs", Kind: State, Subject: "vm",
-		Description: "A VM's QEMU process crashed.",
-		IgnoreHint:  "VM names to leave alone, e.g. test-*",
-		Defaults:    Rule{Enabled: true, Severity: Critical, For: 0},
-	},
-	{
 		ID: VMPaused, Name: "VM stuck paused", Category: "VMs", Kind: State, Subject: "vm",
 		Description: "A VM is paused for a long time. libvirt pauses VMs whose disk is full or unreachable. Paused during a migration doesn't count.",
 		IgnoreHint:  "VM names to leave alone",
@@ -144,14 +142,29 @@ var Defs = []Def{
 		ID: VMAutostart, Name: "Autostart VM not running", Category: "VMs", Kind: State, Subject: "vm",
 		Description: "A VM set to start with its node is shut off, and isn't running on another node either.",
 		IgnoreHint:  "VM names to leave alone",
-		Defaults:    Rule{Enabled: true, Severity: Warning, For: 10},
+		Defaults:    Rule{Enabled: true, Severity: Warning, For: autostartFor},
 	},
 	{
 		ID: TaskFailed, Name: "Task failed", Category: "Tasks", Kind: Event, Subject: "task",
 		Description: "A migration, download or other virtdock task failed. Stays in the list until dismissed (or for a day).",
 		Defaults:    Rule{Enabled: true, Severity: Warning},
 	},
+	{
+		ID: VirtdockNotifications, Name: "virtdock notifications", Category: "virtdock", Kind: Event, Subject: "notification",
+		Description: "Problems virtdock found that need attention, as its bell shows them: VMs or storage pools that didn't start at boot, crashed VMs, and similar. " +
+			"Failed tasks and unreachable nodes have their own rules. Errors get the severity set here; warnings stay warnings. " +
+			"Dismissing the alert dismisses it in virtdock too, for everyone.",
+		IgnoreHint: "VM, pool or network names to leave alone",
+		Defaults:   Rule{Enabled: true, Severity: Critical},
+	},
 }
+
+// autostartFor is the default delay of VMAutostart; oldAutostartFor the
+// old default, moved to the new one when still saved.
+const (
+	autostartFor    = 3
+	oldAutostartFor = 10
+)
 
 // Lookup returns the definition of a rule.
 func Lookup(id string) (Def, bool) {
@@ -178,18 +191,38 @@ func Default(id string) Rule {
 }
 
 // Complete returns settings for every rule: the saved ones, and defaults
-// for rules added since.
-func Complete(saved []Rule) []Rule {
-	out := make([]Rule, 0, len(Defs))
+// for rules added since. changed reports that saved settings were carried
+// over to a newer form (retired rules, old defaults), so they should be
+// saved again.
+func Complete(saved []Rule) (out []Rule, changed bool) {
+	find := func(id string) int { return slices.IndexFunc(saved, func(r Rule) bool { return r.ID == id }) }
+	out = make([]Rule, 0, len(Defs))
 	for _, d := range Defs {
-		i := slices.IndexFunc(saved, func(r Rule) bool { return r.ID == d.ID })
-		if i >= 0 {
-			out = append(out, saved[i])
-		} else {
-			out = append(out, Default(d.ID))
+		i := find(d.ID)
+		var r Rule
+		switch {
+		case i >= 0:
+			r = saved[i]
+		case d.ID == VirtdockNotifications && find(VMCrashed) >= 0:
+			// "VM crashed" became part of this rule: keep what the user set.
+			old := saved[find(VMCrashed)]
+			r = Default(d.ID)
+			r.Enabled, r.Severity, r.Nodes, r.Ignore = old.Enabled, old.Severity, old.Nodes, old.Ignore
+			if r.Severity == "" {
+				r.Severity = d.Defaults.Severity
+			}
+		default:
+			r = Default(d.ID)
 		}
+		if d.ID == VMAutostart && i >= 0 && r.For == oldAutostartFor {
+			r.For, changed = autostartFor, true
+		}
+		out = append(out, r)
 	}
-	return out
+	if find(VMCrashed) >= 0 {
+		changed = true
+	}
+	return out, changed
 }
 
 // Validate checks and tidies settings from the UI.
