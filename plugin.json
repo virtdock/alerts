@@ -1,7 +1,7 @@
 {
 	"id": "alerts",
 	"name": "Alerts",
-	"version": "0.1.3",
+	"version": "0.1.4",
 	"description": "Get told when something goes wrong: nodes down, memory or disks filling up, NAS pools lost, VMs crashed or didn't start, or tasks failed. Sends to ntfy, email, Slack, Discord, Telegram or a webhook.",
 	"homepage": "https://github.com/virtdock/alerts",
 	"minVirtdock": "0.0.17",
