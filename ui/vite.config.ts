@@ -22,6 +22,6 @@ export default defineConfig({
 		emptyOutDir: true,
 		target: 'es2022',
 		lib: { entry: 'src/main.svelte.ts', formats: ['es'], fileName: () => 'index.js' },
-		rollupOptions: { output: { inlineDynamicImports: true } }
+		rollupOptions: { output: { codeSplitting: false } }
 	}
 });
