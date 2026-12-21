@@ -76,12 +76,23 @@ Who can do what:
 | Telegram | A bot token from @BotFather and your chat ID. |
 | Webhook | Any URL that takes a JSON POST; optionally an `Authorization` header. |
 
-Secrets (passwords, tokens, webhook URLs) are stored in the plugin's data
-directory, readable only by virtdock's user. They're never sent back to
-the browser.
+Secrets (passwords, tokens, webhook URLs) are kept with the plugin's other
+data (see below). They're never sent back to the browser.
 
 Set **Link to virtdock** under Notifications so messages link to the
 alerts page, and **Remind me** to repeat open alerts nobody has taken on.
+
+### Where the data is kept
+
+The rules, channels, silences and alerts are kept in virtdock's database,
+through its storage API for plugins, so they're the same whichever virtdock
+instance runs the plugin (with several instances, only the leader does, and
+the leader can change). The first start on such a virtdock imports
+`config.json` and `state.json` from the plugin's data directory
+(`VIRTDOCK_PLUGIN_DATA`) and renames them to `*.imported`.
+
+With an older virtdock, which has no storage API, they stay in those files,
+readable only by virtdock's user.
 
 ### Webhook format
 
@@ -146,7 +157,8 @@ Layout:
 | `cmd/alerts` | Backend entry point, started by virtdock |
 | `internal/vd` | Client for virtdock's API |
 | `internal/rules` | The built-in rules and their settings |
-| `internal/engine` | Checks, alert lifecycle, silences; state in the plugin's data dir |
+| `internal/engine` | Checks, alert lifecycle, silences |
+| `internal/kv` | Where settings and state are kept: virtdock's storage API, or files |
 | `internal/notify` | Channels and message formatting |
 | `internal/server` | HTTP API that virtdock proxies under `/api/plugins/alerts/` |
 | `ui/` | Svelte 5 UI, built into one ES module |

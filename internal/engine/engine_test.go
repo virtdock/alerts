@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/virtdock/alerts/internal/kv"
 	"github.com/virtdock/alerts/internal/notify"
 	"github.com/virtdock/alerts/internal/rules"
 	"github.com/virtdock/alerts/internal/vd"
@@ -127,8 +128,13 @@ func newHarness(t *testing.T, dir string) *harness {
 	return h
 }
 
+// engine starts an engine keeping its data in files in dir ("": nowhere).
 func (h *harness) engine(dir string) *Engine {
-	e, err := New(h.f, dir)
+	var store kv.Store
+	if dir != "" {
+		store = kv.NewFiles(dir)
+	}
+	e, err := New(h.f, store)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -603,7 +609,8 @@ func TestOldVirtdockWithoutNotifications(t *testing.T) {
 
 func TestSavedRulesMigrated(t *testing.T) {
 	dir := t.TempDir()
-	if err := writeJSON(dir+"/config.json", config{Rules: []rules.Rule{
+	store := kv.NewFiles(dir)
+	if err := store.Put(context.Background(), configKey, config{Rules: []rules.Rule{
 		{ID: rules.VMCrashed, Enabled: false, Severity: rules.Critical},
 		{ID: rules.VMAutostart, Enabled: true, Severity: rules.Warning, For: 10},
 	}}); err != nil {
@@ -611,7 +618,7 @@ func TestSavedRulesMigrated(t *testing.T) {
 	}
 	newHarness(t, dir)
 	var saved config
-	if err := readJSON(dir+"/config.json", &saved); err != nil {
+	if _, err := store.Get(context.Background(), configKey, &saved); err != nil {
 		t.Fatal(err)
 	}
 	for _, r := range saved.Rules {

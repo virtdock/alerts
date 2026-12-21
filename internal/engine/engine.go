@@ -7,17 +7,13 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
-	"errors"
-	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/virtdock/alerts/internal/kv"
 	"github.com/virtdock/alerts/internal/notify"
 	"github.com/virtdock/alerts/internal/rules"
 	"github.com/virtdock/alerts/internal/vd"
@@ -123,8 +119,8 @@ type cached[T any] struct {
 
 // Engine is the plugin's core. Its methods are safe for concurrent use.
 type Engine struct {
-	src Source
-	dir string
+	src   Source
+	store kv.Store
 
 	// Send delivers messages; tests replace it.
 	Send func(context.Context, notify.Channel, notify.Message) error
@@ -168,25 +164,29 @@ const (
 	fsEvery    = 5 * time.Minute
 )
 
-// New loads the engine's settings and state from dir ("" keeps nothing).
-func New(src Source, dir string) (*Engine, error) {
+// Keys of the engine's values in the store.
+const (
+	configKey = "config"
+	stateKey  = "state"
+)
+
+// New loads the engine's settings and state from store (nil keeps nothing).
+func New(src Source, store kv.Store) (*Engine, error) {
 	e := &Engine{
-		src: src, dir: dir, Send: notify.Send,
+		src: src, store: store, Send: notify.Send,
 		Interval: 30 * time.Second, ResolveAfter: time.Minute,
 		Retries: []time.Duration{20 * time.Second, 2 * time.Minute},
 		now:     time.Now, active: map[string]*Alert{}, maint: map[string]bool{},
 		ctx: context.Background(), kick: make(chan struct{}, 1),
 		pools: map[string]cached[[]vd.Pool]{}, fs: map[string]cached[[]FS]{}, seenJobs: map[string]bool{},
 	}
-	if dir != "" {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return nil, err
-		}
-		if err := readJSON(filepath.Join(dir, "config.json"), &e.cfg); err != nil {
+	if store != nil {
+		ctx := context.Background()
+		if _, err := store.Get(ctx, configKey, &e.cfg); err != nil {
 			return nil, err
 		}
 		var st state
-		if err := readJSON(filepath.Join(dir, "state.json"), &st); err != nil {
+		if _, err := store.Get(ctx, stateKey, &st); err != nil {
 			return nil, err
 		}
 		for _, a := range st.Active {
@@ -204,44 +204,22 @@ func New(src Source, dir string) (*Engine, error) {
 	return e, nil
 }
 
-func readJSON(path string, v any) error {
-	b, err := os.ReadFile(path) // #nosec G304 -- the plugin's own data directory
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if err := json.Unmarshal(b, v); err != nil {
-		return fmt.Errorf("%s: %w", path, err)
-	}
-	return nil
-}
-
-func writeJSON(path string, v any) error {
-	b, err := json.MarshalIndent(v, "", "\t")
-	if err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
-}
-
-// saveConfig writes the settings; call with mu held.
+// saveConfig writes the settings; call with mu held. It holds mu during
+// the call to virtdock (bounded by kv.Timeout) so saves can't overtake
+// each other; they're rare: when someone changes a setting or a message
+// is sent.
 func (e *Engine) saveConfig() error {
-	if e.dir == "" {
+	if e.store == nil {
 		return nil
 	}
-	return writeJSON(filepath.Join(e.dir, "config.json"), e.cfg)
+	return e.store.Put(context.Background(), configKey, e.cfg)
 }
 
-// saveState writes the alerts; call with mu held.
+// saveState writes the alerts; call with mu held. Like saveConfig, but
+// errors are only logged: a later check saves again.
 func (e *Engine) saveState() {
 	e.dirty, e.lastSave = false, e.now()
-	if e.dir == "" {
+	if e.store == nil {
 		return
 	}
 	st := state{History: e.history}
@@ -249,7 +227,7 @@ func (e *Engine) saveState() {
 		st.Active = append(st.Active, a)
 	}
 	slices.SortFunc(st.Active, func(a, b *Alert) int { return a.Started.Compare(b.Started) })
-	if err := writeJSON(filepath.Join(e.dir, "state.json"), st); err != nil {
+	if err := e.store.Put(context.Background(), stateKey, st); err != nil {
 		slog.Error("saving alerts", "err", err)
 	}
 }

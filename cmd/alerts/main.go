@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/virtdock/alerts/internal/engine"
+	"github.com/virtdock/alerts/internal/kv"
 	"github.com/virtdock/alerts/internal/server"
 	"github.com/virtdock/alerts/internal/vd"
 )
@@ -41,14 +42,21 @@ func run() error {
 		data = "data"
 	}
 
-	eng, err := engine.New(vd.New(apiURL, token), data)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	client := vd.New(apiURL, token)
+	// virtdock's storage API, or the files in data with an older virtdock.
+	store, err := kv.Open(ctx, client, data)
+	if err != nil {
+		return err
+	}
+	eng, err := engine.New(client, store)
 	if err != nil {
 		return err
 	}
 	srv := server.New(eng, secret, version)
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 	done := make(chan struct{})
 	go func() {
 		eng.Run(ctx)

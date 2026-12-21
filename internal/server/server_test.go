@@ -17,7 +17,7 @@ func userHdr(role string) string {
 }
 
 func TestAuth(t *testing.T) {
-	e, err := engine.New(nil, "")
+	e, err := engine.New(nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
